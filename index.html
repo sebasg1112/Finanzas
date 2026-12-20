@@ -316,6 +316,8 @@ input.amtin[readonly]{background:var(--sunk)}
 .freq{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:none}.freq::-webkit-scrollbar{display:none}
 .freq button{flex:0 0 auto;display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--solid);color:var(--fg);border-radius:999px;padding:8px 12px;font-weight:500;font-size:.86rem;white-space:nowrap;min-height:40px}
 .freq button svg{width:15px;height:15px}
+.deldebt{width:36px;height:36px;flex:0 0 auto;color:var(--muted)}
+.deldebt.armed{width:auto;padding:0 10px;border-radius:999px;background:var(--bad);color:#fff;font-weight:700;font-size:.8rem}
 /* ===== Sensación de app nativa ===== */
 html{-webkit-text-size-adjust:100%}
 *{-webkit-tap-highlight-color:transparent}
@@ -633,6 +635,24 @@ function balances(){
   const cu = creditUsd(); for(const id in cu) bal[id] = cu[id] * todayRate();
   return bal;
 }
+// Banco Plaza corta el día 19 y da hasta ~18 días para pagar (19 oct → 6 nov). Se puede cambiar en cfg.tdc.corteDia / diasPago.
+const corteDia = () => +(cfg.tdc && cfg.tdc.corteDia) || 19;
+const diasPago = () => +(cfg.tdc && cfg.tdc.diasPago) || 18;
+function lastCorteDate(today){ const d=corteDia(); let [y,m]=today.split("-").map(Number); const day=+today.slice(8);
+  if(day<d){ m--; if(m<1){ m=12; y--; } } const dim=new Date(y,m,0).getDate(); return `${y}-${pad(m)}-${pad(Math.min(d,dim))}`; }
+function nextCorteDate(fecha){ const d=corteDia(); let [y,m]=fecha.split("-").map(Number); m++; if(m>12){ m=1; y++; } const dim=new Date(y,m,0).getDate(); return `${y}-${pad(m)}-${pad(Math.min(d,dim))}`; }
+let autoCorteDone=false;
+function autoCorte(){ if(autoCorteDone || !cfgReady || !monthsReady || !ratesReady || !cfg.tdc) return; autoCorteDone=true;
+  const today=todayStr(), f=lastCorteDate(today); cfg.tdc.cortes=cfg.tdc.cortes||[]; let dirty=false;
+  const last=[...cfg.tdc.cortes].sort((a,b)=>a.fecha.localeCompare(b.fecha)).pop();
+  if(!last || daysBetween(last.fecha, f) > 5){
+    const usdAt = creditUsd({until:f}).tdc || 0; const r = rateOn(f) || todayRate();
+    cfg.tdc.cortes.push({fecha:f, saldoUsd:+Math.max(0,usdAt).toFixed(4), saldo:+(Math.max(0,usdAt)*r).toFixed(2), vence:addDays(f, diasPago()), minimo:null, estimado:true});
+    cfg.tdc.cortes=cfg.tdc.cortes.sort((a,b)=>a.fecha.localeCompare(b.fecha)).slice(-24); dirty=true; }
+  const cur=[...cfg.tdc.cortes].sort((a,b)=>a.fecha.localeCompare(b.fecha)).pop();
+  if(!cfg.tdc.proximoCorte || cfg.tdc.proximoCorte<=cur.fecha || cfg.tdc.proximoCorte<today){ cfg.tdc.proximoCorte=nextCorteDate(cur.fecha); dirty=true; }
+  if(!cur.vence){ cur.vence=addDays(cur.fecha, diasPago()); dirty=true; }
+  if(dirty){ render(); saveCfg().catch(()=>{}); } }
 function tdcInfo(){
   const debtUsd = creditUsd().tdc || 0; const rate = todayRate(); const debt = debtUsd * rate;
   const limitBs = cfg.tdc.limitUSD * rate;
@@ -851,12 +871,12 @@ function viewTdc(){
   const prox = cfg.tdc.proximoCorte; const vence = c&&c.vence;
   const step = (cls, ic, lbl, d) => `<div class="tl ${cls}"><span class="dot">${icon(ic)}</span><span class="small muted">${lbl}</span><b>${d}</b></div>`;
   const paid = t.pendienteCorte<=0.5;
-  const nextAmt = Math.max(0, t.debt - t.pendienteCorte);
+  let nextAmt = Math.max(0, t.debt - t.pendienteCorte); if(nextAmt < 0.01*t.rate) nextAmt = 0;
   const vCls = paid ? "done" : vence && daysBetween(today,vence)<=3 ? "alert" : "";
   return `
   <section class="cc">
     <div class="cc-top"><span class="label">Banco Plaza</span><span class="cc-chip"></span></div>
-    <div><div class="label">${t.debt<-0.5?"Saldo a tu favor":"Debes"}</div><div class="big">${fmt(Math.abs(t.debt))} Bs</div><div style="opacity:.8">≈ ${usd(Math.abs(t.debtUsd))} · indexado a la tasa BCV</div></div>
+    <div><div class="label">${t.debt<-0.5?"Saldo a tu favor":"Debes"}</div><div class="big">${fmt(Math.abs(t.debt))} Bs</div><div style="opacity:.8">${usd(Math.abs(t.debtUsd))} · tu deuda está en dólares: si sube el BCV, sube en Bs</div></div>
     <div style="display:grid;gap:6px"><div class="bar"><i style="width:${Math.min(100,util*100)}%"></i></div>
     <div style="display:flex;justify-content:space-between;gap:8px;font-size:.82rem;opacity:.9;flex-wrap:wrap"><span>Disponible ${fmt0(t.disponible)} Bs</span><span>Límite ${usd0(cfg.tdc.limitUSD)}</span></div></div>
   </section>
@@ -962,6 +982,11 @@ function viewCuotas(){
   ${done.length?`<section><h2>Terminadas</h2><div class="fgrid">${done.map(card).join("")}</div></section>`:""}`;
 }
 
+const delDebtBtn = d => `<button class="circle-btn flat deldebt" type="button" data-act="deldebt" data-id="${esc(d.id)}" aria-label="Borrar deuda: ${esc(d.desc||d.person)}">${icon("trash-2")}</button>`;
+function deleteDebt(btn){ const id=btn.dataset.id;
+  if(btn.dataset.armed!=="1"){ document.querySelectorAll(".deldebt[data-armed='1']").forEach(b=>{ b.dataset.armed=""; b.classList.remove("armed"); b.innerHTML=icon("trash-2"); });
+    btn.dataset.armed="1"; btn.classList.add("armed"); btn.textContent="¿Borrar?"; setTimeout(()=>{ if(btn.isConnected && btn.dataset.armed==="1"){ btn.dataset.armed=""; btn.classList.remove("armed"); btn.innerHTML=icon("trash-2"); paintIcons(); } }, 4000); return; }
+  const d=(cfg.deudas||[]).find(x=>x.id===id); if(!d) return; cfg.deudas=cfg.deudas.filter(x=>x.id!==id); render(); guard(saveCfg(),"Deuda borrada"); }
 function viewAmigos(){
   const o = obligations(); const open = openDebts();
   const people = {}; for(const d of open){ (people[d.person]=people[d.person]||[]).push(d); }
@@ -971,7 +996,7 @@ function viewAmigos(){
       <div class="list" style="border-top:1px solid var(--line)">${items.sort((a,b)=>(a.due||a.date).localeCompare(b.due||b.date)).map(d=>{ const st = d.dir==="debo"&&d.due ? dueStatus(d.due) : null;
         return `<div class="row"><span class="ico round" style="width:30px;height:30px;background:${d.dir==="meDeben"?"var(--ok)":"var(--bad)"}">${icon(d.dir==="meDeben"?"arrow-down-left":"arrow-up-right")}</span>
           <button class="fill" type="button" data-act="editdebt" data-id="${d.id}" style="border:0;background:none;text-align:left;padding:0"><div class="t">${esc(d.desc||"Sin descripción")}</div><div class="s">${d.date?`${shortDate(d.date)} · `:""}${d.dir==="meDeben"?"te debe":"le debes"} ${money(debtLeft(d),d.cur)}${d.paid>0?` (de ${money(d.amt,d.cur)})`:""}</div>${st?`<div class="s ${clsTxt(st.cls)}" style="font-weight:600">${esc(st.text.replace("Vencida","Vencida").replace("Próxima","Pagar antes del"))}</div>`:""}</button>
-          <button class="btn sm ${d.dir==="meDeben"?"ghost":st?`pay-${st.cls}`:"primary"}" type="button" data-act="${d.dir==="meDeben"?"cobrar":"pagardeuda"}" data-id="${d.id}">${d.dir==="meDeben"?"Me pagó":"Pagar"}</button></div>`; }).join("")}</div></div>`; }).join("");
+          <button class="btn sm ${d.dir==="meDeben"?"ghost":st?`pay-${st.cls}`:"primary"}" type="button" data-act="${d.dir==="meDeben"?"cobrar":"pagardeuda"}" data-id="${d.id}">${d.dir==="meDeben"?"Me pagó":"Pagar"}</button>${delDebtBtn(d)}</div>`; }).join("")}</div></div>`; }).join("");
   const settled = (cfg.deudas||[]).filter(d=>debtLeft(d)<=0.005).slice(-8).reverse();
   return `
   <section class="inout">
@@ -980,7 +1005,7 @@ function viewAmigos(){
   </section>
   <div class="btns"><button class="btn primary" type="button" data-act="shared" style="flex:1">${icon("users")} Gasto compartido</button><button class="btn ghost" type="button" data-act="newdebt" style="flex:1">${icon("notebook-pen")} Anotar deuda</button></div>
   <section>${cards || `<div class="card empty">${icon("users")}Nadie te debe y no le debes a nadie. Si salen en grupo, usa <b>Gasto compartido</b>.</div>`}</section>
-  ${settled.length?`<details class="card pad"><summary class="small muted" style="cursor:pointer;font-weight:600">Saldadas recientemente</summary><div class="list" style="margin-top:8px">${settled.map(d=>`<div class="row" style="padding-inline:0">${avatar(d.person)}<div class="fill"><div class="t">${esc(d.desc||"")}</div><div class="s">${esc(d.person)} · ${money(d.amt,d.cur)}</div></div><span class="pill ok">${icon("check")}Saldada</span></div>`).join("")}</div></details>`:""}`;
+  ${settled.length?`<details class="card pad"><summary class="small muted" style="cursor:pointer;font-weight:600">Saldadas recientemente</summary><div class="list" style="margin-top:8px">${settled.map(d=>`<div class="row" style="padding-inline:0">${avatar(d.person)}<div class="fill"><div class="t">${esc(d.desc||"")}</div><div class="s">${esc(d.person)} · ${money(d.amt,d.cur)}</div></div>${delDebtBtn(d)}<span class="pill ok">${icon("check")}Saldada</span></div>`).join("")}</div></details>`:""}`;
 }
 
 function viewFijos(){
@@ -1403,11 +1428,12 @@ function corteForm(c){
     {id:"fecha", label:"Fecha de corte", type:"date", value:c.fecha},
     {id:"saldo", label:"Saldo al corte (Bs, del estado de cuenta)", num:true, value:c.saldo!=null?+(+c.saldo).toFixed(2):""},
     {id:"vence", label:"Fecha límite de pago", type:"date", value:c.vence||""},
+    ...(c.estimado?[{html:`<div class="hint plain">${icon("info")}<span>La app calculó este corte sola. Pon aquí el saldo exacto de tu estado de cuenta para que cuadre al bolívar.</span></div>`}]:[]),
     {id:"minimo", label:"Pago mínimo (Bs, opcional)", num:true, value:c.minimo},
     {id:"prox", label:"Próximo corte (si ya lo sabes)", type:"date", value:cfg.tdc.proximoCorte||""},
   ], v=>{
     if(!(v.saldo>=0)) return "Escribe el saldo al corte.";
-    const rec = {fecha:v.fecha, saldo:v.saldo, vence:v.vence||null, minimo:v.minimo||null};
+    const rec = {fecha:v.fecha, saldo:v.saldo, saldoUsd:+(v.saldo/(rateOn(v.fecha)||todayRate())).toFixed(2), vence:v.vence||null, minimo:v.minimo||null};
     if(editing){ const i = cfg.tdc.cortes.indexOf(c); cfg.tdc.cortes[i]=rec; } else cfg.tdc.cortes.push(rec);
     cfg.tdc.cortes = cfg.tdc.cortes.sort((a,b)=>a.fecha.localeCompare(b.fecha)).slice(-24);
     cfg.tdc.proximoCorte = v.prox || null; guard(saveCfg(),"Corte guardado");
@@ -1743,6 +1769,7 @@ document.addEventListener("click", e=>{
   else if(act==="shared") sharedForm();
   else if(act==="newdebt") debtForm(null);
   else if(act==="editdebt") debtForm((cfg.deudas||[]).find(x=>x.id===id));
+  else if(act==="deldebt") deleteDebt(b);
   else if(act==="cobrar") cobrarForm((cfg.deudas||[]).find(x=>x.id===id));
   else if(act==="pagardeuda") payDebt((cfg.deudas||[]).find(x=>x.id===id));
   else if(act==="asklive"){ e.stopPropagation(); askLive(); }
@@ -1772,11 +1799,11 @@ document.addEventListener("keydown", e=>{ if(e.key==="Escape" && $("#scrim")) cl
 
 // ---------- sensación de app nativa ----------
 // Vibración leve: Android usa vibrate; en iPhone (iOS 18+) se aprovecha el interruptor nativo, que vibra al cambiar.
-const haptic = (()=>{ let lab=null; return ()=>{ try{
+const haptic = (()=>{ let lab=null; return ()=>{ if(document.getElementById("scrim")) return; setTimeout(()=>{ if(document.getElementById("scrim")) return; try{
   if(navigator.vibrate){ navigator.vibrate(8); return; }
   if(!lab){ lab=document.createElement("label"); lab.className="hapt"; lab.setAttribute("aria-hidden","true"); lab.style.cssText="position:fixed;left:-200px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden";
     const i=document.createElement("input"); i.type="checkbox"; i.setAttribute("switch",""); i.tabIndex=-1; lab.appendChild(i); document.body.appendChild(lab); }
-  lab.click(); }catch(e){} }; })();
+  lab.click(); }catch(e){} }, 0); }; })();
 let suppressClickUntil=0, openSwipe=null;
 function setSwipe(el, open){ const row=el.querySelector(".row"); row.style.transition=""; row.style.transform = open ? "translateX(-96px)" : "";
   if(open){ openSwipe=el; el.classList.add("reveal"); }
@@ -1789,7 +1816,7 @@ document.addEventListener("click", e=>{
     if(del.dataset.armed!=="1"){ del.dataset.armed="1"; if(sp) sp.textContent="¿Seguro?"; haptic(); return; }
     const ym=el.dataset.sym, t=(months[ym]||[]).find(x=>x.id===el.dataset.sid); haptic(); openSwipe=null; if(t) deleteTx(t, ym); return; }
   if(openSwipe){ const inOpen = e.target.closest(".swipe")===openSwipe; setSwipe(openSwipe,false); if(inOpen){ e.stopPropagation(); e.preventDefault(); return; } }
-  if(e.target.closest("#tabs button, .fab, .btn.primary, .typegrid button, .seg2 button, .chips button")) haptic();
+  if(e.target.closest("#tabs button, .fab")) haptic();
 }, true);
 // Gestos: deslizar un movimiento a la izquierda, y jalar hacia abajo para actualizar
 const ptrEl = (()=>{ const d=document.createElement("div"); d.className="ptr"; d.setAttribute("aria-hidden","true"); d.innerHTML='<i data-lucide="refresh-cw"></i>'; document.body.appendChild(d); return d; })();
@@ -1857,10 +1884,10 @@ paintIcons();
   const onErr = () => { if(!document.getElementById("setup")) fail(`No se pudo conectar con tu hoja de Google. Revisa tu internet y recarga. <button class="btn sm ghost" type="button" onclick="window.__finSetup()">Cambiar conexión</button>`); };
   db.doc("config/main").onSnapshot(s=>{
     if(!s.exists){ cfgReady=false; return fail("Todavía no hay datos. En Apps Script ejecuta la función instalar."); }
-    if(s.metadata.hasPendingWrites) return; cfg = JSON.parse(JSON.stringify(s.data())); cfgReady=true; render(); migrateRates();
+    if(s.metadata.hasPendingWrites) return; cfg = JSON.parse(JSON.stringify(s.data())); cfgReady=true; render(); migrateRates(); autoCorte();
   }, onErr);
-  db.doc("rates/bcv").onSnapshot(s=>{ if(s.metadata.hasPendingWrites) return; const d=(s.exists && s.data())||{}; rates = Object.assign({}, d.bcv||{}); ratesEur = Object.assign({}, d.eur||{}); ratesUsdt = Object.assign({}, d.usdt||{}); ratesReady=true; autoRate(); migrateRates(); render(); }, onErr);
-  db.collection("months").onSnapshot(s=>{ if(s.metadata.hasPendingWrites) return; const m={}; s.docs.forEach(d=>{ m[d.id] = ((d.data()||{}).items||[]).slice(); }); months=m; monthsReady=true; render(); migrateRates(); }, onErr);
+  db.doc("rates/bcv").onSnapshot(s=>{ if(s.metadata.hasPendingWrites) return; const d=(s.exists && s.data())||{}; rates = Object.assign({}, d.bcv||{}); ratesEur = Object.assign({}, d.eur||{}); ratesUsdt = Object.assign({}, d.usdt||{}); ratesReady=true; autoRate(); migrateRates(); autoCorte(); render(); }, onErr);
+  db.collection("months").onSnapshot(s=>{ if(s.metadata.hasPendingWrites) return; const m={}; s.docs.forEach(d=>{ m[d.id] = ((d.data()||{}).items||[]).slice(); }); months=m; monthsReady=true; render(); migrateRates(); autoCorte(); }, onErr);
 })();
 })();
 </script>
